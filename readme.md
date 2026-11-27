@@ -40,7 +40,7 @@ See [What's in the unified branch](#whats-in-the-unified-branch).
 
 ## Building
 
-Visual Studio 2022 with the "Desktop development with C++" workload (v143 toolset) and a Windows 10/11 SDK (the projects default to 10.0.22621.0).
+Visual Studio 2022 (v143 toolset) or 2026 (v145) with the "Desktop development with C++" workload and a Windows 10/11 SDK (the projects default to 10.0.22621.0).
 
 Open `src/MobileShellPlus.sln`, or from a Developer Command Prompt in the repository root:
 
@@ -49,7 +49,7 @@ msbuild src\MobileShellPlus\MobileShellPlus.vcxproj -t:Restore -p:RestorePackage
 msbuild src\MobileShellPlus\MobileShellPlus.vcxproj -p:Configuration=Release -p:Platform=x64
 ```
 
-`Platform` can be `x64`, `Win32` or `ARM64` (the latter needs the "MSVC v143 ARM64 build tools" component). Add `-p:WindowsTargetPlatformVersion=10.0` to use whatever SDK is installed.
+`Platform` can be `x64`, `Win32` or `ARM64` (the latter needs the MSVC ARM64 build tools component). Add `-p:WindowsTargetPlatformVersion=10.0` to use whatever SDK is installed.
 The resulting `MobileShellPlus.exe` can be started directly, no installation needed.
 
 Building the installable package (`MobileShellPackaging`) additionally needs the "Universal Windows Platform development" workload and your own signing certificate: put its thumbprint in `MobileShellPackaging.wapproj` and its subject in the `Publisher` attribute of `Package.appxmanifest`.
