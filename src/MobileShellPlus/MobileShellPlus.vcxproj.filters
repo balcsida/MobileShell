@@ -36,6 +36,12 @@
     <ClInclude Include="StatusBarWindow.h">
       <Filter>Header Files\Windows</Filter>
     </ClInclude>
+    <ClInclude Include="NotificationMover.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="WifiSignalWatcher.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="Wnf.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -58,6 +64,12 @@
     </ClCompile>
     <ClCompile Include="StatusBarWindow.cpp">
       <Filter>Source Files\Windows</Filter>
+    </ClCompile>
+    <ClCompile Include="NotificationMover.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="WifiSignalWatcher.cpp">
+      <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Wnf.cpp">
       <Filter>Source Files</Filter>

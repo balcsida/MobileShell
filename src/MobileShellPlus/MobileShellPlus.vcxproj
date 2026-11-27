@@ -180,9 +180,11 @@
   <ItemGroup>
     <ClInclude Include="BaseWindow.h" />
     <ClInclude Include="NavBarWindow.h" />
+    <ClInclude Include="NotificationMover.h" />
     <ClInclude Include="pch.h" />
     <ClInclude Include="StatusBarWindow.h" />
     <ClInclude Include="Utils.h" />
+    <ClInclude Include="WifiSignalWatcher.h" />
     <ClInclude Include="WindowEnumeration.h" />
     <ClInclude Include="Wnf.h" />
   </ItemGroup>
@@ -190,11 +192,13 @@
     <ClCompile Include="BaseWindow.cpp" />
     <ClCompile Include="main.cpp" />
     <ClCompile Include="NavBarWindow.cpp" />
+    <ClCompile Include="NotificationMover.cpp" />
     <ClCompile Include="pch.cpp">
       <PrecompiledHeader>Create</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="StatusBarWindow.cpp" />
     <ClCompile Include="Utils.cpp" />
+    <ClCompile Include="WifiSignalWatcher.cpp" />
     <ClCompile Include="Wnf.cpp" />
   </ItemGroup>
   <ItemGroup>
