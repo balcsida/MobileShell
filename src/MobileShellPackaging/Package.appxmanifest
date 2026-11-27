@@ -3,17 +3,18 @@
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   xmlns:iot="http://schemas.microsoft.com/appx/manifest/iot/windows10"
-  IgnorableNamespaces="uap rescap iot">
+  IgnorableNamespaces="uap uap5 rescap iot">
 
   <Identity
-    Name="1407ADeltaX.MobileShell"
-    Publisher="CN=8B6B3050-BC98-487A-8EF5-8F8C0CC5340D"
-    Version="0.1.2445.0" />
+    Name="LumiaWOA.MobileShell"
+    Publisher="CN=Windows On Lumia Development Second Party Shell Software 2020"
+    Version="0.1.2504.0" />
 
   <Properties>
-    <DisplayName>MobileShell Alpha</DisplayName>
+    <DisplayName>MobileShell</DisplayName>
     <PublisherDisplayName>ADeltaX</PublisherDisplayName>
     <Logo>Images\StoreLogo.png</Logo>
   </Properties>
@@ -32,8 +33,8 @@
       Executable="$targetnametoken$.exe"
       EntryPoint="$targetentrypoint$">
       <uap:VisualElements
-        DisplayName="MobileShell Alpha"
-        Description="MobileShell is a mobile-oriented shell alternative for Windows 10 devices which replaces the standard tablet mode interface."
+        DisplayName="MobileShell"
+        Description="MobileShell is a mobile-oriented shell alternative for Windows 10 and Windows 11 devices which replaces the standard tablet mode interface."
         BackgroundColor="#000428"
         Square150x150Logo="Images\Square150x150Logo.png"
         Square44x44Logo="Images\Square44x44Logo.png">
@@ -51,6 +52,17 @@
           <uap:Rotation Preference="portraitFlipped"/>
           <uap:Rotation Preference="landscapeFlipped"/></uap:InitialRotationPreference>
       </uap:VisualElements>
+      <Extensions>
+        <uap5:Extension
+          Category="windows.startupTask"
+          Executable="MobileShellPlus\MobileShellPlus.exe"
+          EntryPoint="Windows.FullTrustApplication">
+          <uap5:StartupTask
+            TaskId="MobileShellStartupId"
+            Enabled="false"
+            DisplayName="Start MobileShell automatically when I login" />
+        </uap5:Extension>
+      </Extensions>
     </Application>
   </Applications>
 

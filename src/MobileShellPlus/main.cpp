@@ -29,8 +29,8 @@ using namespace Windows::Devices::Radios;
 using namespace Windows::Networking::Connectivity;
 using namespace Windows::ApplicationModel::Calls;
 
-NavBarWindow* wind;
-StatusBarWindow* statusBarW;
+static NavBarWindow* wind;
+static StatusBarWindow* statusBarW;
 std::vector<Radio> radios;
 std::vector<PhoneLine> phoneLines;
 
@@ -45,7 +45,6 @@ void MoveNotificationsOnTop();
 void OnTabletModeChanged(bool istabletmode);
 void GlobalSetupAppBar();
 void ForceFullCoverStartScreen();
-
 
 // .imrsiv also REQUIRES IMAGE_DLLCHARACTERISTICS_FORCE_INTEGRITY, MEANING IT SHOULD BE SIGNED (also, Windows certificate) --> no window(s) on other ZBIDs
 // Or we can cheat by launching a new (suspended) RuntimeBroker process and then inject a dll
@@ -75,7 +74,7 @@ int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_ HINSTANCE hPrevInstance, _In
 	statusBarW->PreBuild();
 	wind->PreBuild();
 
-	if (Wnf::IsTabletMode())
+	if (Wnf::IsTabletMode() || Utils::IsWindows11())
 		OnTabletModeChanged(true);
 
 	Wnf::SubscribeWnf(WNF_TMCN_ISTABLETMODE, WnfCallback, NULL);
@@ -109,7 +108,7 @@ void GlobalSetupAppBar()
 {
 	while (true)
 	{
-		if (Wnf::IsTabletMode())
+		if (Wnf::IsTabletMode() || Utils::IsWindows11())
 		{
 			OnTabletModeChanged(true);
 			//ForceFullCoverStartScreen();
@@ -201,7 +200,7 @@ void SetRadioStatus(Radio radio)
 	if (radio.Kind() == RadioKind::MobileBroadband)
 	{
 		//99%, not exactly sure --> Airplane mode
-		if (radio.State() != RadioState::On)
+		if (radio.State() != RadioState::On && Utils::IsMobileCellularSupported())
 		{
 			statusBarW->SetAirplaneMode(true);
 		}
@@ -364,7 +363,7 @@ void GetWifiSignal()
 	}
 }
 
-void OnTabletModeChanged(bool istabletmode)
+static void OnTabletModeChanged(bool istabletmode)
 {
 	if (istabletmode)
 	{
