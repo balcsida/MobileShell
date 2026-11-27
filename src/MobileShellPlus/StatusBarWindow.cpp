@@ -49,6 +49,29 @@ bool isAirplaneMode = false;
 constexpr auto BATTERY_NOT_PRESENT_GLYPH = L"\uEC02";
 
 
+//Current time, formatted following the user's region settings (12/24 hours),
+//without seconds and without AM/PM marker, like W10M does.
+static hstring GetClockText()
+{
+	SYSTEMTIME t;
+	wchar_t buffer[64] = {};
+
+	GetLocalTime(&t);
+
+	if (!GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT,
+		TIME_NOSECONDS | TIME_NOTIMEMARKER,
+		&t,
+		nullptr,
+		buffer,
+		ARRAYSIZE(buffer)))
+	{
+		//Should never happen, but don't leave the clock empty
+		swprintf_s(buffer, L"%02d:%02d", t.wHour, t.wMinute);
+	}
+
+	return hstring(buffer);
+}
+
 UIElement StatusBarWindow::BuildUIElement()
 {
 	Grid wrp;
@@ -221,36 +244,14 @@ UIElement StatusBarWindow::BuildUIElement()
 
 	//DON'T
 
-	SYSTEMTIME tB;
-	wchar_t bufferB[512];
-
-	GetLocalTime(&tB);
-	auto result = GetTimeFormat(LOCALE_USER_DEFAULT,
-		0,
-		&tB,
-		L"hh:mm",
-		(LPTSTR)bufferB,
-		sizeof(bufferB));
-
-	clockTextBox.Text(hstring(bufferB));
+	clockTextBox.Text(GetClockText());
 	
 	
 	DispatcherTimer dispClock;
 	dispClock.Interval(dur);
 	dispClock.Tick([=](IInspectable const&, IInspectable const&)
 	{	
-		SYSTEMTIME t;
-		wchar_t buffer[512];
-		
-		GetLocalTime(&t);
-		auto result = GetTimeFormat(LOCALE_USER_DEFAULT,
-			0,
-			&t,
-			L"hh:mm",
-			(LPTSTR)buffer,
-			sizeof(buffer));
-		
-		clockTextBox.Text(hstring(buffer));
+		clockTextBox.Text(GetClockText());
 	});
 
 	dispClock.Start();
