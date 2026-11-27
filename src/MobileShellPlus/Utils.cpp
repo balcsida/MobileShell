@@ -372,58 +372,50 @@ DWORD Utils::GetCurrentOrientation()
 
 bool Utils::SystemUsesLightTheme()
 {
-	unsigned long dwData = 0;
-	unsigned long cbData = sizeof(unsigned long);
+	DWORD dwData = 0;
+	DWORD cbData = sizeof(dwData);
 
 	HKEY hThemeKey;
 
-	long error = RegOpenKeyEx(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", NULL, KEY_READ, &hThemeKey);
-	if (error == ERROR_SUCCESS)
-	{
-		long errKey = RegQueryValueEx(hThemeKey, L"SystemUsesLightTheme", 0, 0, LPBYTE(&dwData), &cbData);
-
-		if (error == ERROR_SUCCESS)
-		{
-			return (bool)dwData;
-		}
-		else
-		{
-			RegCloseKey(hThemeKey);
-			return true;
-		}
-	}
-	else
-	{
+	if (RegOpenKeyEx(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", NULL, KEY_READ, &hThemeKey) != ERROR_SUCCESS)
 		return true;
-	}
+
+	const auto errKey = RegQueryValueEx(hThemeKey, L"SystemUsesLightTheme", 0, 0, LPBYTE(&dwData), &cbData);
+	RegCloseKey(hThemeKey);
+
+	//The value doesn't exist before 1903 (18282), where the shell is always dark.
+	if (errKey != ERROR_SUCCESS)
+		return false;
+
+	return dwData != 0;
+}
+
+extern "C" NTSYSAPI NTSTATUS NTAPI RtlGetVersion(PRTL_OSVERSIONINFOW lpVersionInformation);
+
+DWORD Utils::GetWindowsBuildNumber()
+{
+	//RtlGetVersion, unlike GetVersionEx, doesn't depend on the application manifest
+	static const DWORD build_number = []() -> DWORD
+	{
+		RTL_OSVERSIONINFOW version_information = {};
+		version_information.dwOSVersionInfoSize = sizeof(version_information);
+
+		if (RtlGetVersion(&version_information) != 0)
+			return 0;
+
+		return version_information.dwBuildNumber;
+	}();
+
+	return build_number;
 }
 
 bool Utils::IsWindows11()
 {
-	OSVERSIONINFOW VersionInformation;
-
-	VersionInformation.dwOSVersionInfoSize = sizeof(OSVERSIONINFOW);
-	BOOL result = GetVersionExW(&VersionInformation);
-
-	if (result)
-	{
-		return VersionInformation.dwBuildNumber >= 21990;
-	}
-
-	return result;
+	return GetWindowsBuildNumber() >= 21990;
 }
 
 bool Utils::IsMobileCellularSupported()
 {
-	OSVERSIONINFOW VersionInformation;
-
-	VersionInformation.dwOSVersionInfoSize = sizeof(OSVERSIONINFOW);
-	BOOL result = GetVersionExW(&VersionInformation);
-
-	if (result)
-	{
-		return VersionInformation.dwBuildNumber <= 18908;
-	}
-
-	return result;
+	const auto build_number = GetWindowsBuildNumber();
+	return build_number != 0 && build_number <= 18908;
 }
