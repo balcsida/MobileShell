@@ -65,6 +65,7 @@ Building the installable package (`MobileShellPackaging`) additionally needs the
 | Upstream issue #17 | Bars now use the system theme right from the start |
 | Upstream PR #5 (lost in the C++ rewrite) | Clock uses the region's time format again |
 | New | GitHub Actions build for x64 / x86 / ARM64 |
+| New | No more polling threads: toast placement and Wi-Fi signal are event driven, and everything that shows, hides or reconfigures the shell runs on the UI thread. Clean exit that always restores the taskbar |
 
 ## Issues:
 - It's an alpha, expect some issues.
