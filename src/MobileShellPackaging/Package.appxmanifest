@@ -9,8 +9,8 @@
   IgnorableNamespaces="uap uap5 rescap iot">
 
   <Identity
-    Name="LumiaWOA.MobileShell"
-    Publisher="CN=Windows On Lumia Development Second Party Shell Software 2020"
+    Name="1407ADeltaX.MobileShell"
+    Publisher="CN=8B6B3050-BC98-487A-8EF5-8F8C0CC5340D"
     Version="0.1.2504.0" />
 
   <Properties>
