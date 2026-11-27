@@ -1,0 +1,52 @@
+name: Build
+
+on:
+  push:
+    branches: [ xamlhost, unified ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: MobileShellPlus (${{ matrix.platform }})
+    runs-on: windows-2022
+
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ x64, Win32, ARM64 ]
+
+    env:
+      PROJECT: src\MobileShellPlus\MobileShellPlus.vcxproj
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      # The C++ projects still use packages.config (C++/WinRT), which MSBuild
+      # can restore on its own; no nuget.exe needed. SolutionDir tells it to put
+      # them in src\packages, where the project files expect them.
+      - name: Restore NuGet packages
+        shell: cmd
+        run: msbuild %PROJECT% -t:Restore -p:RestorePackagesConfig=true -p:SolutionDir=%GITHUB_WORKSPACE%\src\ -p:Configuration=Release -p:Platform=${{ matrix.platform }} -nologo -v:m
+
+      # WindowsTargetPlatformVersion=10.0 means "newest installed Windows SDK",
+      # so the build doesn't depend on the exact SDK the runner image ships.
+      # Only the shell itself is built: the .wapproj packaging projects need a
+      # signing certificate that matches the manifest's Publisher.
+      - name: Build
+        shell: cmd
+        run: msbuild %PROJECT% -p:Configuration=Release -p:Platform=${{ matrix.platform }} -p:WindowsTargetPlatformVersion=10.0 -p:OutDir=%GITHUB_WORKSPACE%\out\ -nologo -v:m -m
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MobileShellPlus-${{ matrix.platform }}
+          path: out/MobileShellPlus.exe
+          if-no-files-found: error
