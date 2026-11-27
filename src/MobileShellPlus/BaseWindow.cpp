@@ -78,7 +78,14 @@ void BaseWindow::SetPosition(int x, int y)
 void BaseWindow::PreBuild()
 {
 	if (baseElement == nullptr)
+	{
 		SetXamlContent(BuildUIElement());
+
+		//The island defaults to the *app* theme, while the bars are supposed to
+		//follow the *system* (shell) theme. Sync it once now instead of waiting
+		//for the first theme change notification.
+		OnThemeChanged();
+	}
 }
 
 void BaseWindow::Hide()
