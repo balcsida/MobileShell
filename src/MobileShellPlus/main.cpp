@@ -4,6 +4,8 @@
 #include "BaseWindow.h"
 #include "NavBarWindow.h"
 #include "StatusBarWindow.h"
+#include "NotificationMover.h"
+#include "WifiSignalWatcher.h"
 #include "winrt/Windows.Networking.Connectivity.h"
 #include "winrt/Windows.System.Power.h"
 #include "winrt/Windows.Devices.Radios.h"
@@ -13,7 +15,8 @@
 #include "winrt/Windows.ApplicationModel.Calls.h"
 #include <Windows.h>
 #include <iostream>
-#include <thread>
+#include <memory>
+#include <mutex>
 #include "NotificationWindow.h"
 #include "dxgi.h"
 #include "dxgi1_6.h"
@@ -29,22 +32,198 @@ using namespace Windows::Devices::Radios;
 using namespace Windows::Networking::Connectivity;
 using namespace Windows::ApplicationModel::Calls;
 
-static NavBarWindow* wind;
-static StatusBarWindow* statusBarW;
-std::vector<Radio> radios;
-std::vector<PhoneLine> phoneLines;
+namespace
+{
+	//Messages for the controller window. They are how other threads get work onto the UI thread.
+	constexpr UINT WM_APP_TABLET_MODE_CHANGED = WM_APP + 1; //wParam: is tablet mode
+	constexpr UINT WM_APP_EXIT_REQUESTED = WM_APP + 2;
 
-std::vector<PhoneLine> GetPhoneLines();
-void HandlePhoneLines(std::vector<PhoneLine> phone_lines);
-void NetworkStatusChange();
-void GetWifiSignal();
-void SetupPowerManager();
-void SetupRadios();
-void SetRadioStatus(Radio radio);
-void MoveNotificationsOnTop();
-void OnTabletModeChanged(bool istabletmode);
-void GlobalSetupAppBar();
-void ForceFullCoverStartScreen();
+	constexpr UINT_PTR HEAL_TIMER_ID = 1;
+	constexpr UINT HEAL_TIMER_INTERVAL_MS = 5000;
+
+	//How long the cellular lines may take to enumerate before we start without them
+	constexpr DWORD PHONE_LINES_TIMEOUT_MS = 10000;
+
+	constexpr auto CONTROLLER_WINDOW_CLASS = L"MobileShellController";
+
+	//Windows 11 has no tablet mode: there the shell is always shown
+	bool ShouldShowShell(bool is_tablet_mode)
+	{
+		return is_tablet_mode || Utils::IsWindows11();
+	}
+
+	//From 0 to 5. Safe to call from any thread.
+	unsigned char QueryWifiSignalBars()
+	{
+		try
+		{
+			const auto profile = NetworkInformation::GetInternetConnectionProfile();
+
+			if (profile != nullptr && profile.IsWlanConnectionProfile())
+			{
+				if (const auto bars = profile.GetSignalBars())
+					return bars.Value();
+			}
+		}
+		catch (hresult_error const&)
+		{
+			//The profile can go away while we look at it
+		}
+
+		//Not connected through Wi-Fi (or not connected at all)
+		return 0;
+	}
+
+	std::vector<PhoneLine> GetPhoneLines()
+	{
+		//Shared with the event handlers below, which run on other threads and can
+		//still fire after this function has returned.
+		struct EnumerationState
+		{
+			std::mutex lock;
+			std::vector<PhoneLine> lines;
+			handle done{ CreateEvent(nullptr, TRUE, FALSE, nullptr) };
+		};
+
+		std::vector<PhoneLine> returned_lines;
+
+		try
+		{
+			const auto state = std::make_shared<EnumerationState>();
+
+			const PhoneCallStore store = PhoneCallManager::RequestStoreAsync().get();
+			const auto watcher = store.RequestLineWatcher();
+
+			const auto line_added = watcher.LineAdded(auto_revoke, [state](PhoneLineWatcher const&, PhoneLineWatcherEventArgs const& args)
+				{
+					const auto line = PhoneLine::FromIdAsync(args.LineId()).get();
+
+					std::lock_guard guard(state->lock);
+					state->lines.push_back(line);
+				});
+
+			const auto enumeration_completed = watcher.EnumerationCompleted(auto_revoke, [state](PhoneLineWatcher const&, IInspectable const&)
+				{
+					SetEvent(state->done.get());
+				});
+
+			const auto stopped = watcher.Stopped(auto_revoke, [state](PhoneLineWatcher const&, IInspectable const&)
+				{
+					SetEvent(state->done.get());
+				});
+
+			watcher.Start();
+			WaitForSingleObject(state->done.get(), PHONE_LINES_TIMEOUT_MS);
+			watcher.Stop();
+
+			std::lock_guard guard(state->lock);
+
+			for (const auto& phone_line : state->lines)
+				if (phone_line != nullptr && phone_line.Transport() == PhoneLineTransport::Cellular)
+					returned_lines.push_back(phone_line);
+		}
+		catch (hresult_error const&)
+		{
+			//No telephony on this device / Windows edition: simply no SIM indicators
+		}
+
+		return returned_lines;
+	}
+
+	void SetRadioStatus(StatusBarWindow& status_bar, Radio const& radio)
+	{
+		if (radio.Kind() == RadioKind::MobileBroadband)
+		{
+			//99%, not exactly sure --> Airplane mode
+			if (radio.State() != RadioState::On && Utils::IsMobileCellularSupported())
+			{
+				status_bar.SetAirplaneMode(true);
+			}
+			else
+			{
+				status_bar.SetAirplaneMode(false);
+			}
+		}
+		else if (radio.Kind() == RadioKind::Bluetooth)
+		{
+			if (radio.State() != RadioState::On)
+			{
+				status_bar.SetBluetooth(false);
+			}
+			else
+			{
+				status_bar.SetBluetooth(true);
+			}
+		}
+		else if (radio.Kind() == RadioKind::WiFi)
+		{
+			if (radio.State() != RadioState::On)
+			{
+				status_bar.SetWiFi(false);
+			}
+			else
+			{
+				status_bar.SetWiFi(true);
+			}
+		}
+	}
+}
+
+// Owns the two bars and everything that feeds them.
+//
+// Threading: this class lives on the UI thread, the one that runs the message
+// loop, and that is the only thread that shows / hides the bars or touches the
+// taskbar. The system calls back on other threads in two places, and those only
+// do things that are safe from anywhere:
+//  - OnWnfStateChanged posts a message to the controller window, or calls
+//    StatusBarWindow setters
+//  - the WinRT and Wi-Fi event handlers call StatusBarWindow setters
+// (StatusBarWindow setters hand over to the XAML dispatcher themselves.)
+class ShellController
+{
+public:
+	explicit ShellController(HINSTANCE hInstance);
+
+	ShellController(const ShellController&) = delete;
+	ShellController& operator=(const ShellController&) = delete;
+
+	//Runs the message loop until the shell is asked to quit, then puts the regular shell back
+	int Run();
+
+	//Any thread
+	void OnWnfStateChanged(ULONG64 state_name, const void* buffer, ULONG buffer_size);
+
+private:
+	static LRESULT CALLBACK ControllerWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
+	LRESULT HandleMessage(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
+
+	void CreateControllerWindow(HINSTANCE hInstance);
+	void SetShellVisible(bool visible);
+	void OnTaskbarCreated();
+	void Shutdown();
+
+	void SetupPhoneLines();
+	void SetupNetworkStatus();
+	void SetupPowerManager();
+	void SetupRadios();
+	void SetupWifiSignal();
+
+	std::unique_ptr<NavBarWindow> navBar;
+	std::unique_ptr<StatusBarWindow> statusBar;
+
+	//Hidden top-level window: receives our own messages, the timer and shell broadcasts
+	HWND controllerWindow = nullptr;
+	UINT taskbarCreatedMessage = 0;
+
+	bool shellVisible = false;
+
+	NotificationMover notificationMover;
+	WifiSignalWatcher wifiSignalWatcher;
+
+	//Kept alive for their events
+	std::vector<Radio> radios;
+	std::vector<PhoneLine> phoneLines;
+};
 
 // .imrsiv also REQUIRES IMAGE_DLLCHARACTERISTICS_FORCE_INTEGRITY, MEANING IT SHOULD BE SIGNED (also, Windows certificate) --> no window(s) on other ZBIDs
 // Or we can cheat by launching a new (suspended) RuntimeBroker process and then inject a dll
@@ -68,32 +247,54 @@ int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_ HINSTANCE hPrevInstance, _In
 
 	auto windows_xaml_manager = WindowsXamlManager::InitializeForCurrentThread();
 
-	wind = new NavBarWindow(hInstance);
-	statusBarW = new StatusBarWindow(hInstance);
+	ShellController controller(hInstance);
+	const auto exit_code = controller.Run();
 
-	statusBarW->PreBuild();
-	wind->PreBuild();
+	//The regular shell is back at this point. The system can still be calling us
+	//on its own threads (WNF, radio, power, telephony...), and there is no way to
+	//wait for all of those: leave without tearing down what they use.
+	ExitProcess(static_cast<UINT>(exit_code));
+}
 
-	if (Wnf::IsTabletMode() || Utils::IsWindows11())
-		OnTabletModeChanged(true);
+ShellController::ShellController(HINSTANCE hInstance)
+{
+	navBar = std::make_unique<NavBarWindow>(hInstance);
+	statusBar = std::make_unique<StatusBarWindow>(hInstance);
 
-	Wnf::SubscribeWnf(WNF_TMCN_ISTABLETMODE, WnfCallback, NULL);
-	Wnf::SubscribeWnf(WNF_SHEL_NOTIFICATIONS, WnfCallback, NULL);
-	Wnf::SubscribeWnf(WNF_SHEL_QUIETHOURS_ACTIVE_PROFILE_CHANGED, WnfCallback, NULL);
-	Wnf::SubscribeWnf(WNF_CELL_SIGNAL_STRENGTH_BARS_CAN0, WnfCallback, NULL);
-	Wnf::SubscribeWnf(WNF_CELL_SIGNAL_STRENGTH_BARS_CAN1, WnfCallback, NULL);
+	statusBar->PreBuild();
+	navBar->PreBuild();
 
-	phoneLines = GetPhoneLines();
-	HandlePhoneLines(phoneLines);
-	NetworkStatusChange();
+	CreateControllerWindow(hInstance);
+
+	navBar->SetExitRequestedHandler([hwnd = controllerWindow]()
+		{
+			PostMessage(hwnd, WM_APP_EXIT_REQUESTED, 0, 0);
+		});
+
+	if (ShouldShowShell(Wnf::IsTabletMode()))
+		SetShellVisible(true);
+
+	const auto context = reinterpret_cast<intptr_t>(this);
+
+	Wnf::SubscribeWnf(WNF_TMCN_ISTABLETMODE, WnfCallback, context);
+	Wnf::SubscribeWnf(WNF_SHEL_NOTIFICATIONS, WnfCallback, context);
+	Wnf::SubscribeWnf(WNF_SHEL_QUIETHOURS_ACTIVE_PROFILE_CHANGED, WnfCallback, context);
+	Wnf::SubscribeWnf(WNF_CELL_SIGNAL_STRENGTH_BARS_CAN0, WnfCallback, context);
+	Wnf::SubscribeWnf(WNF_CELL_SIGNAL_STRENGTH_BARS_CAN1, WnfCallback, context);
+
+	SetupPhoneLines();
+	SetupNetworkStatus();
 	SetupPowerManager();
 	SetupRadios();
-	wind->SetupHaptics();
-	
-	std::thread TA(MoveNotificationsOnTop);
-	std::thread TWifi(GetWifiSignal);
-	std::thread TCapra(GlobalSetupAppBar);
+	navBar->SetupHaptics();
+	SetupWifiSignal();
 
+	//Safety net: puts the bars back should something have displaced them
+	SetTimer(controllerWindow, HEAL_TIMER_ID, HEAL_TIMER_INTERVAL_MS, nullptr);
+}
+
+int ShellController::Run()
+{
 	MSG msg;
 	while (GetMessage(&msg, nullptr, 0, 0))
 	{
@@ -101,21 +302,140 @@ int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_ HINSTANCE hPrevInstance, _In
 		DispatchMessage(&msg);
 	}
 
+	Shutdown();
+
 	return int(msg.wParam);
 }
 
-void GlobalSetupAppBar()
+void ShellController::Shutdown()
 {
-	while (true)
-	{
-		if (Wnf::IsTabletMode() || Utils::IsWindows11())
-		{
-			OnTabletModeChanged(true);
-			//ForceFullCoverStartScreen();
-		}
+	KillTimer(controllerWindow, HEAL_TIMER_ID);
+	wifiSignalWatcher.Stop();
 
-		Sleep(5000);
+	if (shellVisible)
+		SetShellVisible(false);
+
+	notificationMover.SetEnabled(false);
+}
+
+void ShellController::CreateControllerWindow(HINSTANCE hInstance)
+{
+	WNDCLASS window_class = {};
+	window_class.lpfnWndProc = ControllerWndProc;
+	window_class.hInstance = hInstance;
+	window_class.lpszClassName = CONTROLLER_WINDOW_CLASS;
+	RegisterClass(&window_class);
+
+	//Explorer broadcasts this when it (re)creates the taskbar
+	taskbarCreatedMessage = RegisterWindowMessage(L"TaskbarCreated");
+
+	//Never shown. Top-level rather than message-only, as message-only windows don't get broadcasts.
+	controllerWindow = CreateWindowEx(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, CONTROLLER_WINDOW_CLASS, L"MobileShell",
+		WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, hInstance, this);
+
+	if (controllerWindow == nullptr)
+		throw_last_error();
+}
+
+LRESULT CALLBACK ShellController::ControllerWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+{
+	if (message == WM_NCCREATE)
+	{
+		const auto self = static_cast<ShellController*>(reinterpret_cast<CREATESTRUCT*>(lParam)->lpCreateParams);
+		SetWindowLongPtr(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
 	}
+	else if (const auto self = reinterpret_cast<ShellController*>(GetWindowLongPtr(hwnd, GWLP_USERDATA)))
+	{
+		return self->HandleMessage(hwnd, message, wParam, lParam);
+	}
+
+	return DefWindowProc(hwnd, message, wParam, lParam);
+}
+
+LRESULT ShellController::HandleMessage(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+{
+	if (taskbarCreatedMessage != 0 && message == taskbarCreatedMessage)
+	{
+		OnTaskbarCreated();
+		return 0;
+	}
+
+	switch (message)
+	{
+	case WM_APP_TABLET_MODE_CHANGED:
+		SetShellVisible(ShouldShowShell(wParam != 0));
+		return 0;
+
+	case WM_TIMER:
+		if (wParam == HEAL_TIMER_ID)
+		{
+			if (ShouldShowShell(Wnf::IsTabletMode()))
+			{
+				SetShellVisible(true);
+				//ForceFullCoverStartScreen();
+			}
+
+			return 0;
+		}
+		break;
+
+	case WM_APP_EXIT_REQUESTED:
+	case WM_CLOSE:
+		//Run() takes it from here
+		PostQuitMessage(0);
+		return 0;
+
+	default:
+		break;
+	}
+
+	return DefWindowProc(hwnd, message, wParam, lParam);
+}
+
+void ShellController::SetShellVisible(bool visible)
+{
+	if (visible)
+	{
+		//Utils::RemoveWinGestures();
+		//Utils::SetWinTaskbarIcons(WinTaskbarIconSize::TSB_SMALL);
+		Utils::SetWinTaskbarState(WinTaskbarState::AutoHide);
+		Utils::SetWinTaskbarVisible(false);
+
+		statusBar->SetupAppBar(true);
+		navBar->SetupAppBar(true);
+
+		statusBar->Show();
+		navBar->Show();
+	}
+	else
+	{
+		//Utils::SetWinTaskbarIcons(WinTaskbarIconSize::TSB_NORMAL);
+		Utils::SetWinTaskbarState(WinTaskbarState::OnTop);
+		Utils::SetWinTaskbarVisible(true);
+
+		statusBar->SetupAppBar(false);
+		navBar->SetupAppBar(false);
+
+		statusBar->Hide();
+		navBar->Hide();
+	}
+
+	shellVisible = visible;
+
+	//Toasts only belong at the top of the screen while the bars are there
+	notificationMover.SetEnabled(visible);
+	notificationMover.Refresh();
+}
+
+void ShellController::OnTaskbarCreated()
+{
+	//Explorer was (re)started. It has lost our app bars, so the space for them is
+	//no longer reserved, and its brand new taskbar is visible again.
+	statusBar->ResetAppBar();
+	navBar->ResetAppBar();
+
+	if (ShouldShowShell(Wnf::IsTabletMode()))
+		SetShellVisible(true);
 }
 
 void ForceFullCoverStartScreen()
@@ -130,287 +450,130 @@ void ForceFullCoverStartScreen()
 	}
 }
 
-void HandlePhoneLines(std::vector<PhoneLine> phone_lines)
+void ShellController::SetupPhoneLines()
 {
-	if (phone_lines.size() > 1)
-		statusBarW->SetDualSim();
+	phoneLines = GetPhoneLines();
 
-	for (const auto& phone_line : phone_lines)
+	const auto status_bar = statusBar.get();
+
+	if (phoneLines.size() > 1)
+		status_bar->SetDualSim();
+
+	for (const auto& phone_line : phoneLines)
 	{
 		if (phone_line.CellularDetails().SimSlotIndex() == 0)
-			statusBarW->UpdateSim1(phone_line);
+			status_bar->UpdateSim1(phone_line);
 		else if (phone_line.CellularDetails().SimSlotIndex() == 1)
-			statusBarW->UpdateSim2(phone_line);
-		
+			status_bar->UpdateSim2(phone_line);
+
 		/*int index = static_cast<int>(phone_line.NetworkState());
 		MessageBoxA(NULL, std::to_string(index).c_str(), "OWO", 0);*/
-		
-		phone_line.LineChanged([](PhoneLine const& o, IInspectable const&)
+
+		phone_line.LineChanged([status_bar](PhoneLine const& o, IInspectable const&)
 			{
 				if (o.CellularDetails().SimSlotIndex() == 0)
-					statusBarW->UpdateSim1(o);
+					status_bar->UpdateSim1(o);
 				else if (o.CellularDetails().SimSlotIndex() == 1)
-					statusBarW->UpdateSim2(o);
+					status_bar->UpdateSim2(o);
 			});
 	}
 }
 
-void SetupPowerManager()
+void ShellController::SetupPowerManager()
 {
-	statusBarW->UpdateBatteryPercentage();
+	const auto status_bar = statusBar.get();
 
-	PowerManager::BatteryStatusChanged([](IInspectable const&, IInspectable const&)
+	status_bar->UpdateBatteryPercentage();
+
+	PowerManager::BatteryStatusChanged([status_bar](IInspectable const&, IInspectable const&)
 		{
-			statusBarW->UpdateBatteryPercentage();
+			status_bar->UpdateBatteryPercentage();
 		});
 
-	PowerManager::EnergySaverStatusChanged([](IInspectable const&, IInspectable const&)
+	PowerManager::EnergySaverStatusChanged([status_bar](IInspectable const&, IInspectable const&)
 		{
-			statusBarW->UpdateBatteryPercentage();
+			status_bar->UpdateBatteryPercentage();
 		});
 
-	PowerManager::RemainingChargePercentChanged([](IInspectable const&, IInspectable const&)
+	PowerManager::RemainingChargePercentChanged([status_bar](IInspectable const&, IInspectable const&)
 		{
-			statusBarW->UpdateBatteryPercentage();
+			status_bar->UpdateBatteryPercentage();
 		});
 }
 
-void SetupRadios()
+void ShellController::SetupRadios()
 {
-	auto wew = Windows::Devices::Radios::Radio::GetRadiosAsync().get();
+	const auto status_bar = statusBar.get();
 
-	const auto radio_state_changed = [](Radio const& radio, IInspectable const& args)
-	{	
-		SetRadioStatus(radio);
-	};
+	const auto found_radios = Radio::GetRadiosAsync().get();
 
-	for (const auto& item : wew)
+	for (const auto& item : found_radios)
 	{
-		item.StateChanged(radio_state_changed);
+		item.StateChanged([status_bar](Radio const& radio, IInspectable const&)
+			{
+				SetRadioStatus(*status_bar, radio);
+			});
+
 		radios.push_back(item);
-		SetRadioStatus(item);
+		SetRadioStatus(*status_bar, item);
 	}
 
 	/*const hstring filter = Windows::Devices::Bluetooth::BluetoothDevice::GetDeviceSelector();
 	auto test = Windows::Devices::Enumeration::DeviceInformation::FindAllAsync(filter).get();*/
 }
 
-void SetRadioStatus(Radio radio)
+void ShellController::SetupNetworkStatus()
 {
-	if (radio.Kind() == RadioKind::MobileBroadband)
-	{
-		//99%, not exactly sure --> Airplane mode
-		if (radio.State() != RadioState::On && Utils::IsMobileCellularSupported())
+	//Connected / disconnected / switched network: have the Wi-Fi signal looked at again.
+	//(If the profile is a WWAN one, things become more interesting. Not handled yet.)
+	NetworkInformation::NetworkStatusChanged([this](IInspectable const&)
 		{
-			statusBarW->SetAirplaneMode(true);
-		}
-		else
-		{
-			statusBarW->SetAirplaneMode(false);
-		}
-	}
-	else if (radio.Kind() == RadioKind::Bluetooth)
-	{
-		if (radio.State() != RadioState::On)
-		{
-			statusBarW->SetBluetooth(false);
-		}
-		else
-		{
-			statusBarW->SetBluetooth(true);
-		}
-	}
-	else if (radio.Kind() == RadioKind::WiFi)
-	{
-		if (radio.State() != RadioState::On)
-		{
-			statusBarW->SetWiFi(false);
-		}
-		else
-		{
-			statusBarW->SetWiFi(true);
-		}
-	}
-}
-
-void MoveNotificationsOnTop()
-{
-	while (true)
-	{
-		const auto hwnd = FindWindowEx(nullptr, nullptr, L"Windows.UI.Core.CoreWindow", L"New Notification");
-		if (hwnd)
-		{
-			double mon_dpi;
-			int mon_height;
-			int mon_width;
-			Utils::GetMonitorSizeAndDpiFromWindow(hwnd, &mon_dpi, &mon_height, &mon_width);
-
-			RECT rect = {};
-			GetWindowRect(hwnd, &rect);
-
-			const int notification_width = rect.right - rect.left;
-
-			SetWindowPos(hwnd, nullptr, ((double(mon_width) - notification_width) / 2.0), -70 * mon_dpi + 24.0 * mon_dpi, 0, 0, SWP_NOSIZE);
-		}
-
-		Sleep(10);
-	}
-}
-
-std::vector<PhoneLine> GetPhoneLines()
-{
-	PhoneCallStore store = PhoneCallManager::RequestStoreAsync().get();
-	auto watcher = store.RequestLineWatcher();
-	std::vector<PhoneLine> phone_lines;
-	bool wait = true;
-
-	watcher.LineAdded([&](IInspectable const&, PhoneLineWatcherEventArgs const& args)
-	{
-		const auto line = PhoneLine::FromIdAsync(args.LineId()).get();
-		phone_lines.push_back(line);
-	});
-
-	watcher.EnumerationCompleted([&](IInspectable const&, IInspectable const&)
-		{
-			wait = false;
-		});
-
-	watcher.Stopped([&](IInspectable const&, IInspectable const&)
-		{
-			wait = false;
-		});
-	
-	watcher.Start();
-
-	//Surely not the best way.
-	while (wait)
-	{
-		Sleep(1);
-	}
-
-	watcher.Stop();
-
-	std::vector<PhoneLine> returned_lines;
-	
-	for (auto phone_line : phone_lines)
-		if (phone_line != nullptr && phone_line.Transport() == PhoneLineTransport::Cellular)
-			returned_lines.push_back(phone_line);
-
-	return returned_lines;
-}
-
-void NetworkStatusChange()
-{
-	NetworkInformation::NetworkStatusChanged([](IInspectable const& object)
-		{
-			const auto profile = NetworkInformation::GetInternetConnectionProfile();
-			if (profile != nullptr)
-			{
-				if (profile.IsWlanConnectionProfile())
-				{
-					//GET WIFI STRENGTH - from 0 to 5
-					auto strength = profile.GetSignalBars().Value();
-					statusBarW->SetWiFiSignal(strength);
-				}
-				else
-				{
-					//Probably not connected, set wifi strength to 0
-					statusBarW->SetWiFiSignal(0);
-				}
-
-				if (profile.IsWwanConnectionProfile())
-				{
-					//Things becomes more interesting
-				}
-			}
-			else
-			{
-				//No connectivity. Reset wifi signal.
-				statusBarW->SetWiFiSignal(0);
-			}
+			wifiSignalWatcher.RequestRefresh();
 		});
 }
 
-void GetWifiSignal()
+void ShellController::SetupWifiSignal()
 {
-	while (true)
-	{
-		//I'm sure there is a better way.
-		const auto profile = NetworkInformation::GetInternetConnectionProfile();
-
-		if (profile != nullptr)
+	//Runs on a thread pool thread, one call at a time
+	wifiSignalWatcher.Start([status_bar = statusBar.get(), last_bars = -1]() mutable
 		{
-			if (profile.IsWlanConnectionProfile())
-			{
-				//GET WIFI STRENGTH - from 0 to 5
-				auto strength = profile.GetSignalBars().Value();
-				statusBarW->SetWiFiSignal(strength);
-			}
-			else
-			{
-				//Probably not connected, set wifi strength to 0
-				statusBarW->SetWiFiSignal(0);
-			}
-		}
-		else
-		{
-			//No connectivity. Reset wifi signal.
-			statusBarW->SetWiFiSignal(0);
-		}
-		
+			const int bars = QueryWifiSignalBars();
 
-		Sleep(2000);
-	}
+			if (bars == last_bars)
+				return;
+
+			last_bars = bars;
+			status_bar->SetWiFiSignal(static_cast<unsigned char>(bars));
+		});
 }
 
-static void OnTabletModeChanged(bool istabletmode)
+void ShellController::OnWnfStateChanged(const ULONG64 state_name, const void* buffer, const ULONG buffer_size)
 {
-	if (istabletmode)
+	//Every state handled here is at least a byte, most of them a DWORD
+	if (buffer == nullptr || buffer_size == 0)
+		return;
+
+	const auto bytes = static_cast<const byte*>(buffer);
+
+	const auto read_dword = [&]() -> DWORD
 	{
-		//Utils::RemoveWinGestures();
-		//Utils::SetWinTaskbarIcons(WinTaskbarIconSize::TSB_SMALL);
-		Utils::SetWinTaskbarState(WinTaskbarState::AutoHide);
-		Utils::SetWinTaskbarVisible(false);
-
-		statusBarW->SetupAppBar(true);
-		wind->SetupAppBar(true);
-
-		statusBarW->Show();
-		wind->Show();
-	}
-	else
-	{
-		//Utils::SetWinTaskbarIcons(WinTaskbarIconSize::TSB_NORMAL);
-		Utils::SetWinTaskbarState(WinTaskbarState::OnTop);
-		Utils::SetWinTaskbarVisible(true);
-
-		statusBarW->SetupAppBar(false);
-		wind->SetupAppBar(false);
-
-		statusBarW->Hide();
-		wind->Hide();
-	}	
-}
-
-NTSTATUS NTAPI WnfCallback(const ULONG64 state_name, void* p2, void* p3, void* callbackContext, void* buffer, ULONG bufferSize)
-{
-	const auto p = static_cast<byte*>(buffer);
-	std::vector<unsigned char> wnf_state_buffer(bufferSize);
-	memcpy(wnf_state_buffer.data(), p, bufferSize);
+		DWORD value = 0;
+		memcpy(&value, bytes, buffer_size < sizeof(value) ? buffer_size : sizeof(value));
+		return value;
+	};
 
 	if (state_name == WNF_TMCN_ISTABLETMODE)
 	{
-		const auto is_tablet_mode = Wnf::ToBool(wnf_state_buffer.data());
-		OnTabletModeChanged(is_tablet_mode);
+		//Showing and hiding the shell is the UI thread's job
+		PostMessage(controllerWindow, WM_APP_TABLET_MODE_CHANGED, Wnf::ToBool(bytes) ? TRUE : FALSE, 0);
 	}
 	else if (state_name == WNF_SHEL_NOTIFICATIONS)
 	{
-		const auto num_notif = Wnf::ToInt32(wnf_state_buffer.data());
-		statusBarW->SetNotifications(num_notif);
+		statusBar->SetNotifications(static_cast<int>(read_dword()));
 	}
 	else if (state_name == WNF_SHEL_QUIETHOURS_ACTIVE_PROFILE_CHANGED)
 	{
-		const auto profile_state = *static_cast<DWORD*>(buffer);
+		const auto profile_state = read_dword();
 
 		FocusAssistStatus fas = FocusAssistStatus::Off;
 
@@ -421,34 +584,25 @@ NTSTATUS NTAPI WnfCallback(const ULONG64 state_name, void* p2, void* p3, void* c
 		else if (profile_state == 0x2)
 			fas = FocusAssistStatus::AlarmsOnly;
 
-		statusBarW->SetFocusAssist(fas);
+		statusBar->SetFocusAssist(fas);
 	}
 	else if (state_name == WNF_LFS_STATE)
 	{
-		const auto is_location_in_use = Wnf::ToBool(wnf_state_buffer.data());
-		statusBarW->SetLocation(is_location_in_use);
-	}
-	else if (state_name == WNF_CNET_WIFI_ACTIVITY)
-	{
-		const auto wifi_activity = Wnf::ToBool(wnf_state_buffer.data());
-		MessageBox(nullptr, L"UPDATE", L"UWU", 0);
-		//statusBarW->SetVPN(wifi_activity);
+		statusBar->SetLocation(Wnf::ToBool(bytes));
 	}
 	else if (state_name == WNF_VPN_CLIENT_CONNECTIVITY_STATUS)
 	{
 		//TODO: it's more than bool. It's a structure. Needs RE
 		/*const auto is_vpn_connection_established = Wnf::ToBool(wnf_state_buffer.data());
-		statusBarW->SetVPN(is_vpn_connection_established);*/
+		statusBar->SetVPN(is_vpn_connection_established);*/
 	}
 	else if (state_name == WNF_CELL_SIGNAL_STRENGTH_BARS_CAN0)
 	{
-		const auto signal_strength = *static_cast<DWORD*>(buffer);
-		statusBarW->SetSim1Signal(signal_strength);
+		statusBar->SetSim1Signal(static_cast<unsigned char>(read_dword()));
 	}
 	else if (state_name == WNF_CELL_SIGNAL_STRENGTH_BARS_CAN1)
 	{
-		const auto signal_strength = *static_cast<DWORD*>(buffer);
-		statusBarW->SetSim2Signal(signal_strength);
+		statusBar->SetSim2Signal(static_cast<unsigned char>(read_dword()));
 	}
 	else if (state_name == WNF_WIFI_CONNECTION_SCORE)
 	{
@@ -457,9 +611,16 @@ NTSTATUS NTAPI WnfCallback(const ULONG64 state_name, void* p2, void* p3, void* c
 	else if (state_name == WNF_SHEL_TOAST_PUBLISHED)
 	{
 		//Move notification window on top (experimental) | untested outside EN_* Windows locale
-		
+
 		//not working. lol.
 	}
+}
+
+//Called by the system on one of its own threads. The context is the ShellController.
+NTSTATUS NTAPI WnfCallback(const ULONG64 state_name, void* p2, void* p3, void* callbackContext, void* buffer, ULONG bufferSize)
+{
+	if (const auto controller = static_cast<ShellController*>(callbackContext))
+		controller->OnWnfStateChanged(state_name, buffer, bufferSize);
 
 	return 0;
 }

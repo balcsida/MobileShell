@@ -3,6 +3,7 @@
 #include "BaseWindow.h"
 #include "Utils.h"
 #include "Wnf.h"
+#include <functional>
 
 #pragma once
 class NavBarWindow : public BaseWindow
@@ -14,6 +15,7 @@ class NavBarWindow : public BaseWindow
 	FrameworkElement child = nullptr;
 
 	winrt::Windows::UI::Core::CoreDispatcher xamlDispatcher = nullptr;
+	std::function<void()> exitRequested;
 
 public:
 	explicit NavBarWindow(const HINSTANCE hInstance) : BaseWindow(hInstance)
@@ -26,6 +28,12 @@ public:
 	void SendHapticFeedback();
 	void SetupHaptics();
 	void SetupAppBar(bool istabletmode);
+
+	//Explorer forgets every app bar when it restarts: register again on the next SetupAppBar
+	void ResetAppBar() { appbarMessageId = -1; }
+
+	//Called (on the UI thread) when the user taps the exit button
+	void SetExitRequestedHandler(std::function<void()> handler) { exitRequested = std::move(handler); }
 
 private:
 	void OnDisplayChange() override

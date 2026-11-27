@@ -38,6 +38,9 @@ public:
 	void SetSim1Signal(unsigned char value);
 	void SetSim2Signal(unsigned char value);
 	void SetupAppBar(bool istabletmode);
+
+	//Explorer forgets every app bar when it restarts: register again on the next SetupAppBar
+	void ResetAppBar() { appbarMessageId = -1; }
 	winrt::hstring GetBatteryStatusGlyph(int current_battery, bool charging, bool energy_saving_mode);
 
 private:

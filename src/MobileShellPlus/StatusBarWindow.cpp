@@ -3,6 +3,7 @@
 #include "Utils.h"
 #include "winrt/Windows.System.Power.h"
 #include <ctime>
+#include <atomic>
 
 using namespace winrt;
 using namespace Windows::Foundation;
@@ -43,8 +44,9 @@ FontIcon sim2Signal = nullptr;
 FontIcon sim1Back = nullptr;
 FontIcon sim2Back = nullptr;
 
-bool isDualSim = false;
-bool isAirplaneMode = false;
+//Written by whichever thread reports the change, read on the XAML thread
+std::atomic<bool> isDualSim = false;
+std::atomic<bool> isAirplaneMode = false;
 
 constexpr auto BATTERY_NOT_PRESENT_GLYPH = L"\uEC02";
 

@@ -13,7 +13,7 @@ void Wnf::SubscribeWnf(ULONG64 state_name, decltype(WnfCallback) callback, intpt
 	const auto RtlSubscribeWnfStateChangeNotification = (x86_RtlSubscribeWnfStateChangeNotification)(GetProcAddress(hpath, "RtlSubscribeWnfStateChangeNotification"));
 #endif // _X86_
 
-	NTSTATUS result = RtlSubscribeWnfStateChangeNotification(&buf2, state_name, buf1, WnfCallback, callback_param, 0, 0, 1);
+	NTSTATUS result = RtlSubscribeWnfStateChangeNotification(&buf2, state_name, buf1, callback, callback_param, 0, 0, 1);
 }
 
 FocusAssistStatus Wnf::GetFocusAssistStatus()

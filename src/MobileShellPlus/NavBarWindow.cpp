@@ -177,6 +177,13 @@ UIElement NavBarWindow::BuildUIElement()
 	const auto btn_exit = ins.FindName(L"btnExit").as<Button>();
 	const auto btn_exit_click = [this](IInspectable const&, RoutedEventArgs const&)
 	{
+		//Whoever owns the windows knows how to put the regular shell back and leave cleanly
+		if (exitRequested)
+		{
+			exitRequested();
+			return;
+		}
+
 		//Utils::SetWinTaskbarIcons(WinTaskbarIconSize::TSB_NORMAL);
 		Utils::SetWinTaskbarState(WinTaskbarState::OnTop);
 		Utils::SetWinTaskbarVisible(true);
